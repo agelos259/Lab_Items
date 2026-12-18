@@ -16,6 +16,7 @@ from views.add_item import page_add_item
 from views.edit_item import page_edit_item
 from views.checkout import page_checkout
 from views.import_excel import page_import_excel
+from views.export_excel import page_export_excel
 from views.bulk_delete import page_bulk_delete
 from views.manage import page_manage
 from views.accounts import page_manage_accounts
@@ -53,6 +54,7 @@ def main() -> None:
         "Edit Item":       page_edit_item,
         "Check-Out / In":  page_checkout,
         "Import Excel":    page_import_excel,
+        "Export Excel":    page_export_excel,
         "Bulk Delete":     page_bulk_delete,
         "Manage Lookups":  page_manage,
         "Manage Accounts": page_manage_accounts,
