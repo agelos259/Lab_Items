@@ -4,6 +4,7 @@ Lab Inventory Management System
 Entry point — run with:  python -m streamlit run lab_inventory.py
 """
 
+import os
 import streamlit as st
 
 from style import apply_styles
@@ -14,12 +15,10 @@ from views.dashboard import page_dashboard
 from views.all_items import page_all_items
 from views.add_item import page_add_item
 from views.edit_item import page_edit_item
-from views.checkout import page_checkout
 from views.import_excel import page_import_excel
-from views.export_excel import page_export_excel
+from views.snapshot_excel import page_export_excel, page_import_export_file
 from views.bulk_delete import page_bulk_delete
-from views.manage import page_manage
-from views.accounts import page_manage_accounts
+from views.administration import page_administration
 
 
 def main() -> None:
@@ -42,6 +41,8 @@ def main() -> None:
         page_login()
         return
 
+    if os.environ.get("INVENTORY_DEMO") == "1":
+        st.warning("ΔΟΚΙΜΑΣΤΙΚΗ ΕΚΔΟΣΗ — μόνο τοπικά δοκιμαστικά δεδομένα")
     role     = st.session_state.get("auth_role", "viewer")
     username = st.session_state.get("auth_username", "")
 
@@ -52,12 +53,11 @@ def main() -> None:
     admin_pages = {
         "Add New Item":    page_add_item,
         "Edit Item":       page_edit_item,
-        "Check-Out / In":  page_checkout,
         "Import Excel":    page_import_excel,
         "Export Excel":    page_export_excel,
+        "Import Export File": page_import_export_file,
         "Bulk Delete":     page_bulk_delete,
-        "Manage Lookups":  page_manage,
-        "Manage Accounts": page_manage_accounts,
+        "Διαχείριση":      page_administration,
     }
     pages = viewer_pages if role == "viewer" else {**viewer_pages, **admin_pages}
 
@@ -65,7 +65,25 @@ def main() -> None:
     st.sidebar.title("Lab Inventory")
     st.sidebar.caption("PostgreSQL · Streamlit UI")
     st.sidebar.divider()
-    selection = st.sidebar.radio("Navigate", list(pages.keys()), label_visibility="collapsed")
+    from inventory import GROUPS
+    from queries import fetch_df
+    st.sidebar.selectbox("Equipment group", ["All"] + GROUPS, key="inventory_group")
+    cats = fetch_df("SELECT category_name, equipment_group FROM categories ORDER BY category_name")
+    group = st.session_state.get("inventory_group", "All")
+    if group != "All":
+        cats = cats[cats["equipment_group"] == group]
+    options = ["All"] + cats["category_name"].tolist()
+    if st.session_state.get("inventory_category", "All") not in options:
+        st.session_state["inventory_category"] = "All"
+    st.sidebar.selectbox("Category", options, key="inventory_category")
+    subcats=fetch_df("""SELECT DISTINCT s.subcategory_name FROM subcategories s JOIN categories c ON c.category_id=s.category_id
+        WHERE (?='All' OR c.category_name=?) AND (?='All' OR c.equipment_group=?) ORDER BY s.subcategory_name""",
+        (st.session_state["inventory_category"],st.session_state["inventory_category"],group,group))
+    suboptions=["All"]+subcats["subcategory_name"].tolist()
+    if st.session_state.get("inventory_subcategory","All") not in suboptions:
+        st.session_state["inventory_subcategory"]="All"
+    st.sidebar.selectbox("Subcategory",suboptions,key="inventory_subcategory")
+    selection = st.sidebar.radio("Navigate", list(pages.keys()), label_visibility="collapsed", width="stretch")
     st.sidebar.divider()
     st.sidebar.caption(f"Signed in as **{username}** ({role})")
     if st.sidebar.button("Logout"):
@@ -77,3 +95,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+

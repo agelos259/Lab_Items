@@ -17,6 +17,12 @@ PROJECT_STATUSES = ["Active", "Completed"]
 EXCEL_COL_MAP = {
     "A/A":                              "row_num",
     "ΕΙΔΟΣ":                            "excel_category",
+    "ΥΠΟΚΑΤΗΓΟΡΙΑ":                     "excel_subcategory",
+    "ΠΟΣΟΤΗΤΑ":                         "quantity",
+    "Α/Α":                              "row_num",
+    "ΠΑΡΑΛΑΒΗ":                         "received",
+    "TIMH TEMAXIOY ΧΩΡΙΣ ΦΠΑ":          "unit_price_ex_vat",
+    "TIMH TEMAXIOY ΜΕ ΦΠΑ":             "unit_price_inc_vat",
     "ΜΟΝΤΕΛΟ":                          "item_name",
     "ΤΕΜΑΧΙΑ":                          "quantity",
     "S/N":                              "manufacturer_sn",
@@ -28,3 +34,4 @@ EXCEL_COL_MAP = {
     "ΠΑΡΑΛΑΒΗ (ΝΑΙ/ΟΧΙ)":             "received",
     "ΤΟΠΟΘΕΣΙΑ":                        "location_name",
 }
+

@@ -43,3 +43,4 @@ def seed_admin_account() -> None:
         )
         conn.commit()
     conn.close()
+

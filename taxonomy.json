@@ -1,0 +1,205 @@
+{
+  "3D PEN": [
+    "3D PEN"
+  ],
+  "3D PRINTER": [
+    "FDM COLOR PRINTER",
+    "FDM PRINTER"
+  ],
+  "3D PRINTING PART": [
+    "AUTOFEED SYSTEM",
+    "COLOR CARRIAGE ASSEMBLY",
+    "COLOR CARTRIDGE MODULE",
+    "EXTRUDER",
+    "FILAMENT TUBE AND COUPLING",
+    "FILTER",
+    "HARDENED STEEL NOZZLE",
+    "HEPA FILTER",
+    "NOZZLE",
+    "PRINT BED",
+    "PVA NOZZLE",
+    "SMART TAG"
+  ],
+  "ACCESSORY": [
+    "LAPTOP BACKPACK",
+    "LAPTOP SLEEVE",
+    "MOUSEPAD",
+    "PHONE CASE",
+    "PHONE CASE AND SCREEN PROTECTOR",
+    "SCANNER CASE",
+    "SCREEN PROTECTOR",
+    "STYLUS"
+  ],
+  "AUDIO": [
+    "HEADPHONES",
+    "SPEAKERS",
+    "WIRELESS EARBUDS"
+  ],
+  "CABLE": [
+    "DISPLAYPORT",
+    "ETHERNET",
+    "GPIO RIBBON",
+    "HDMI",
+    "JUMPER WIRES",
+    "OTHER CABLE",
+    "USB",
+    "USB C"
+  ],
+  "CAMERA": [
+    "CAMERA MODULE",
+    "WEBCAM"
+  ],
+  "CNC MACHINE": [
+    "CNC ENGRAVER"
+  ],
+  "CONNECTIVITY": [
+    "DOCKING STATION",
+    "MULTIPORT ADAPTER",
+    "USB ADAPTER",
+    "USB HUB"
+  ],
+  "CONSUMABLE": [
+    "GLUE STICK",
+    "HOT GLUE STICKS",
+    "PAPER TAPE",
+    "SCREEN CLEANER"
+  ],
+  "DATA LOGGER": [
+    "MULTI SENSOR DATA LOGGER",
+    "TEMPERATURE AND HUMIDITY LOGGER",
+    "TEMPERATURE LOGGER"
+  ],
+  "ELECTRONICS": [
+    "ADC MODULE",
+    "BREADBOARD",
+    "DC MOTOR",
+    "DEVELOPMENT KIT",
+    "ELECTRONICS ACCESSORY",
+    "GPIO BREAKOUT",
+    "MICROCONTROLLER KIT",
+    "SENSOR HAT",
+    "SERVO MOTOR",
+    "SINGLE BOARD COMPUTER"
+  ],
+  "FILAMENT": [
+    "CARBON FIBER",
+    "COMPATIBLE - MATERIAL UNKNOWN",
+    "CPLA",
+    "FLEX",
+    "PETG",
+    "PLA",
+    "PLA JR",
+    "PLA SILK",
+    "PLA SMART",
+    "PLA TOUGH",
+    "PVA+",
+    "SILK - MATERIAL UNKNOWN",
+    "UNKNOWN",
+    "WOOD"
+  ],
+  "KEYBOARD": [
+    "KEYBOARD AND MOUSE KIT",
+    "WIRELESS KEYBOARD"
+  ],
+  "LAPTOP": [
+    "MACBOOK AIR",
+    "MACBOOK PRO",
+    "WINDOWS LAPTOP"
+  ],
+  "MEASURING DEVICE": [
+    "DIGITAL MICROSCOPE",
+    "INFRARED THERMOMETER",
+    "LASER DISTANCE METER",
+    "LIGHT METER",
+    "MULTIMETER",
+    "OSCILLOSCOPE"
+  ],
+  "MONITOR": [
+    "DESKTOP MONITOR",
+    "TOUCH DISPLAY"
+  ],
+  "MOUSE": [
+    "TRACKBALL",
+    "WIRELESS MOUSE"
+  ],
+  "NETWORK DEVICE": [
+    "BLUETOOTH USB ADAPTER",
+    "CELLULAR HAT",
+    "ROUTER",
+    "WIFI EXTENDER",
+    "WIFI USB ADAPTER"
+  ],
+  "PC": [
+    "DESKTOP PC"
+  ],
+  "PC PART": [
+    "CASE FAN",
+    "CPU",
+    "CPU COOLER",
+    "GPU",
+    "HDD",
+    "MOTHERBOARD",
+    "PC CASE",
+    "PSU",
+    "RAM",
+    "SSD"
+  ],
+  "PHONE": [
+    "ANDROID PHONE",
+    "IPHONE"
+  ],
+  "POWER": [
+    "BENCH POWER SUPPLY",
+    "LAPTOP CHARGER",
+    "POWER BANK",
+    "SURGE PROTECTOR",
+    "UPS",
+    "USB CHARGER"
+  ],
+  "PRINTER CONSUMABLE": [
+    "INK CARTRIDGE",
+    "TONER"
+  ],
+  "SENSOR": [
+    "AIR QUALITY SENSOR",
+    "LIGHT AND UV SENSOR",
+    "MOTION SENSOR",
+    "SENSOR KIT",
+    "TEMPERATURE AND HUMIDITY SENSOR",
+    "TEMPERATURE SENSOR"
+  ],
+  "SMART BOARD": [
+    "DISPLAY",
+    "STAND"
+  ],
+  "SMART WATCH": [
+    "SMART WATCH"
+  ],
+  "SOFTWARE": [
+    "APPLICATION SOFTWARE",
+    "OPERATING SYSTEM"
+  ],
+  "STORAGE": [
+    "CARD READER",
+    "EXTERNAL SSD",
+    "MEMORY CARD",
+    "NAS",
+    "NAS RAILS",
+    "TAPE CARTRIDGE",
+    "TAPE DRIVE",
+    "USB FLASH DRIVE"
+  ],
+  "TABLET": [
+    "ANDROID TABLET",
+    "GRAPHICS TABLET",
+    "IPAD"
+  ],
+  "TOOL": [
+    "DESOLDERING TIP",
+    "GLUE GUN",
+    "SCREWDRIVER SET",
+    "SOLDERING STATION",
+    "SOLDERING TIP",
+    "SOLDERING WIRE"
+  ]
+}

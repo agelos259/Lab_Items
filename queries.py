@@ -10,10 +10,12 @@ from db import DBConn, get_connection
 
 ITEMS_FULL_QUERY = """
 SELECT
+    COALESCE(cat.equipment_group, 'Δευτερεύων εξοπλισμός') AS "Equipment Group",
     i.internal_id                                        AS "ID",
     i.item_name                                          AS "Item Name",
     i.model                                              AS "Model",
     COALESCE(cat.category_name, i.category, '—')        AS "Category",
+    COALESCE(sub.subcategory_name, '—')                  AS "Subcategory",
     i.manufacturer_sn                                    AS "S/N",
     i.quantity                                           AS "Qty",
     i.condition                                          AS "Condition",
@@ -28,6 +30,7 @@ SELECT
     COALESCE(i.expected_return_date, '—')                AS "Return Date"
 FROM items i
 LEFT JOIN categories cat ON i.category_id = cat.category_id
+LEFT JOIN subcategories sub ON i.subcategory_id = sub.subcategory_id AND i.category_id = sub.category_id
 LEFT JOIN users      u   ON i.user_id     = u.user_id
 LEFT JOIN projects   p   ON i.project_id  = p.project_id
 LEFT JOIN locations  l   ON i.location_id = l.location_id
@@ -44,8 +47,6 @@ def fetch_df(query: str, params: tuple = ()) -> pd.DataFrame:
             cols = [d[0] for d in cur.description] if cur.description else []
             return pd.DataFrame(columns=cols)
         return pd.DataFrame([dict(r) for r in rows])
-    except Exception:
-        return pd.DataFrame()
     finally:
         conn.close()
 
@@ -82,10 +83,40 @@ def get_or_create_location(conn: DBConn, name: str) -> int:
 
 def get_or_create_category(conn: DBConn, name: str) -> int:
     name = name.strip()
+    existing = conn.execute("SELECT category_id FROM categories WHERE LOWER(TRIM(category_name))=LOWER(?)", (name,)).fetchall()
+    if len(existing) > 1:
+        raise ValueError("Ambiguous category: " + name)
+    if existing:
+        return existing[0]["category_id"]
+    from inventory import GROUPS, PRIMARY_CATEGORIES, normalize
+    group = GROUPS[0] if normalize(name) in PRIMARY_CATEGORIES else GROUPS[1]
     row = conn.execute(
-        """INSERT INTO categories (category_name) VALUES (?)
+        """INSERT INTO categories (category_name, equipment_group) VALUES (?,?)
            ON CONFLICT (category_name) DO UPDATE SET category_name = EXCLUDED.category_name
            RETURNING category_id""",
-        (name,)
+        (name, group)
     ).fetchone()
     return row["category_id"]
+
+
+def fetch_subcategories(category_id):
+    if category_id is None:
+        return {}
+    df = fetch_df("SELECT subcategory_id, subcategory_name FROM subcategories WHERE category_id=? ORDER BY subcategory_name", (int(category_id),))
+    return dict(zip(df["subcategory_id"], df["subcategory_name"])) if not df.empty else {}
+
+
+def get_or_create_subcategory(conn, category_id, name):
+    name = str(name).strip()
+    if not name or category_id is None:
+        raise ValueError("Subcategory requires a category and a name.")
+    existing = conn.execute("SELECT subcategory_id FROM subcategories WHERE category_id=? AND LOWER(TRIM(subcategory_name))=LOWER(?)", (category_id,name)).fetchall()
+    if len(existing) > 1:
+        raise ValueError("Ambiguous subcategory: " + name)
+    if existing:
+        return existing[0]["subcategory_id"]
+    row=conn.execute("""INSERT INTO subcategories(category_id,subcategory_name) VALUES (?,?)
+        ON CONFLICT(category_id,subcategory_name) DO UPDATE SET subcategory_name=EXCLUDED.subcategory_name
+        RETURNING subcategory_id""",(category_id,name)).fetchone()
+    return row["subcategory_id"]
+

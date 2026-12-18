@@ -1,0 +1,14 @@
+.git
+__pycache__
+.pytest_cache
+.streamlit/secrets.toml
+*.zip
+backups/
+.env
+.env.*
+*.dump
+*.xlsx
+*.xls
+*.csv
+*.db
+*.sqlite*

@@ -1,0 +1,30 @@
+name: lab-inventory-subcategories
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: inventory_demo
+    ports:
+      - "127.0.0.1:8502:8501"
+    volumes:
+      - demo-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d inventory_demo"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  app:
+    build: .
+    environment:
+      INVENTORY_DEMO: "1"
+      INVENTORY_SEED_ITEMS: "0"
+      DATABASE_URL: postgresql://demo:demo@localhost:5432/inventory_demo?sslmode=disable
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+  # App shares the database network namespace, so demo DB access remains localhost.
+volumes:
+  demo-data:
