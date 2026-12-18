@@ -1,279 +1,282 @@
 import hashlib
 import io
-
 import pandas as pd
 import streamlit as st
-import psycopg2
-
-from config import CONDITIONS, EXCEL_COL_MAP
+from config import CONDITIONS
 from db import get_connection
-from queries import fetch_lookup, get_next_lab_id, get_or_create_location, get_or_create_category
+from queries import fetch_lookup, fetch_df
+from import_service import (_parse_qty, _to_float, _sheet_hash, _load_sheet, _clean,
+    import_sheet, FIELDS, PRICE_FIELDS, missing_fields, apply_defaults, validate_sheet,
+    batch_items, batch_token, undo_batch, suggest_header_row, suggested_project_name, preview_columns)
+from style import danger_button
 
 
-def _parse_qty(val):
-    try:
-        return max(int(float(str(val).strip())), 1)
-    except (ValueError, TypeError):
-        return 1
+def _clear_upload():
+    st.session_state['upload_generation'] = st.session_state.get('upload_generation',0)+1
+    st.session_state.pop('import_pending',None)
 
 
-def _to_float(val):
-    try:
-        return float(str(val).replace(",", ".").strip())
-    except (ValueError, TypeError):
-        return None
+def _common_values(issues, key):
+    defaults = {}
+    with st.expander('Συμπλήρωση κοινών τιμών μόνο στα κενά', expanded=True):
+        for issue in issues:
+            field, label = issue['field'], issue['Field']
+            if field == 'condition':
+                value = st.selectbox(label, ['']+CONDITIONS, key=key+'_default_'+field)
+            elif field in ['project_name','assigned_to']:
+                table,id_col,name_col = ('projects','project_id','project_name') if field=='project_name' else ('users','user_id','name')
+                options = ['']+sorted(set(fetch_lookup(table,id_col,name_col).values()))
+                value = st.selectbox(label, options, key=key+'_default_'+field)
+            elif field in PRICE_FIELDS:
+                value = st.number_input(label, min_value=0.0, value=None, step=.01, key=key+'_default_'+field)
+            elif field == 'quantity':
+                value = st.number_input(label, min_value=1, value=None, step=1, key=key+'_default_'+field)
+            else:
+                value = st.text_input(label, key=key+'_default_'+field,
+                    help='Return Date: YYYY-MM-DD' if field=='expected_return_date' else None)
+            if _clean(value) is not None:
+                defaults[field] = value
+    return defaults
 
 
-def _sheet_hash(file_bytes: bytes, sheet_name: str) -> str:
-    """Hash is per file+sheet so the same file can be re-uploaded for a different sheet."""
-    return hashlib.sha256(file_bytes + b"::" + sheet_name.encode()).hexdigest()
-
-
-# Column-index fallback for price columns (F=5, G=6, H=7, I=8, zero-indexed)
-_PRICE_COL_POSITIONS = {
-    5: "unit_price_ex_vat",
-    6: "unit_price_inc_vat",
-    7: "total_price_ex_vat",
-    8: "total_price_inc_vat",
-}
-
-
-def _load_sheet(file_bytes: bytes, sheet_name: str, header_row: int):
-    raw = pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name,
-                        header=header_row, dtype=str)
-    raw.columns = [str(c).strip() for c in raw.columns]
-    rename_map = {orig: mapped for orig, mapped in EXCEL_COL_MAP.items() if orig in raw.columns}
-    df = raw.rename(columns=rename_map)
-    if "item_name" not in df.columns:
-        return None, list(raw.columns)
-
-    # Fall back to column position for price columns not matched by header name
-    for pos, field in _PRICE_COL_POSITIONS.items():
-        if field not in df.columns and pos < len(df.columns):
-            df = df.rename(columns={df.columns[pos]: field})
-
-    df = df[df["item_name"].notna() & (df["item_name"].astype(str).str.strip() != "")]
-    df = df[df["item_name"].astype(str).str.strip() != "nan"]
-    return df, None
-
-
-def page_import_excel() -> None:
-    st.title("Import from Excel")
-
-    projs = fetch_lookup("projects", "project_id", "project_name")
-    if not projs:
-        st.error("No projects found. Please add a project first via Manage Lookups.")
+def _upload_page():
+    if st.session_state.get('import_complete'):
+        st.success(st.session_state['import_complete'])
+        if st.button('OK'):
+            st.session_state.pop('import_complete',None)
+            st.rerun()
         return
-
-    st.caption(
-        "Expected columns (Greek headers): "
-        "**A/A · ΕΙΔΟΣ · ΜΟΝΤΕΛΟ · ΤΕΜΑΧΙΑ · S/N · "
-        "ΤΙΜΗ ΤΕΜΑΧΙΟΥ ΧΩΡΙΣ ΦΠΑ · ΤΙΜΗ ΤΕΜΑΧΙΟΥ ΜΕ ΦΠΑ · "
-        "ΤΙΜΗ ΠΟΣΟΤΗΤΑΣ ΧΩΡΙΣ ΦΠΑ · ΤΙΜΗ ΠΟΣΟΤΗΤΑΣ ΜΕ ΦΠΑ · "
-        "ΠΑΡΑΛΑΒΗ (ΝΑΙ/ ΟΧΙ) · ΤΟΠΟΘΕΣΙΑ**"
-    )
-
-    uploaded = st.file_uploader("Choose an .xlsx or .xls file", type=["xlsx", "xls"])
+    pending = st.session_state.get('import_pending')
+    if pending:
+        st.info(pending['message'])
+        st.warning('Remaining sheets: '+', '.join(pending['remaining']))
+        if pending['errors']:
+            st.error('\n'.join(pending['errors']))
+        a,b = st.columns(2)
+        if a.button('Συνέχεια με τα υπόλοιπα φύλλα'):
+            st.session_state.pop('import_pending',None)
+            st.rerun()
+        if b.button('Ολοκλήρωση και καθάρισμα αρχείου'):
+            _clear_upload()
+            st.session_state['import_complete'] = pending['message']+' Remaining sheets were not imported.'
+            st.rerun()
+        return
+    projs = fetch_lookup('projects','project_id','project_name')
+    generation = st.session_state.get('upload_generation',0)
+    uploaded = st.file_uploader('Choose an .xlsx or .xls file', type=['xlsx','xls'], key=f'upload_{generation}')
     if not uploaded:
         return
-
-    file_bytes = uploaded.read()
-
+    data = uploaded.getvalue()
+    signature = hashlib.sha256(data).hexdigest()[:16]
     try:
-        xl = pd.ExcelFile(io.BytesIO(file_bytes))
-        sheet_names = xl.sheet_names
+        all_sheets = pd.ExcelFile(io.BytesIO(data)).sheet_names
+        # Export snapshots must never go through the ordinary quantity-expanding import.
+        for snapshot_sheet in ('Items','Inventory'):
+            if snapshot_sheet in all_sheets:
+                headers = set(pd.read_excel(io.BytesIO(data),sheet_name=snapshot_sheet,nrows=0).columns)
+                if {'ID','Item Name','Category','Qty','Location'}.issubset(headers):
+                    st.warning('This is an inventory export. Use Import Export File from the sidebar to preserve IDs and avoid duplicates.')
+                    return
+        sheets=[]
+        for sheet in all_sheets:
+            if sheet.casefold()=='categories':
+                headers=pd.read_excel(io.BytesIO(data),sheet_name=sheet,nrows=0).columns
+                if 'ΕΙΔΟΣ' in headers and 'ΥΠΟΚΑΤΗΓΟΡΙΑ' in headers:
+                    st.caption('Categories: reference list, not inventory items.')
+                    continue
+            sheets.append(sheet)
     except Exception as e:
-        st.error(f"Could not read file: {e}")
+        st.error(f'Could not read file: {e}')
         return
-
-    st.success(f"Found **{len(sheet_names)} sheet(s)**: {', '.join(sheet_names)}")
-    st.divider()
-
-    # Check which sheets were already imported
-    conn_check = get_connection()
-    import_status = {}
-    for sheet in sheet_names:
-        h = _sheet_hash(file_bytes, sheet)
-        row = conn_check.execute(
-            "SELECT imported_at, imported_by, row_count FROM import_log WHERE file_hash = ?",
-            (h,)
-        ).fetchone()
-        import_status[sheet] = row  # None if not yet imported
-    conn_check.close()
-
-    proj_labels = list(projs.values())
-    sheet_configs = {}
-
-    for sheet in sheet_names:
-        already = import_status[sheet]
-        label = f"Sheet: **{sheet}**"
-        if already:
-            label += f"  ·  *already imported {already['imported_at'].strftime('%Y-%m-%d')} by {already['imported_by']}*"
-
-        with st.expander(label, expanded=(already is None)):
-            if already:
-                st.warning(
-                    f"Imported on **{already['imported_at'].strftime('%Y-%m-%d %H:%M')}** "
-                    f"by **{already['imported_by']}** ({already['row_count']} items)."
-                )
-                include = st.checkbox("Import again anyway", key=f"inc_{sheet}", value=False)
+    conn = get_connection()
+    try:
+        imported = {sheet:conn.execute('SELECT row_count FROM import_log WHERE file_hash=?',(_sheet_hash(data,sheet),)).fetchone() for sheet in sheets}
+    finally:
+        conn.close()
+    st.subheader('Ρυθμίσεις για όλα τα φύλλα')
+    accept_optional = st.checkbox('Αποδοχή προαιρετικών κενών πεδίων σε όλα τα επιλεγμένα φύλλα',
+        key=f'{generation}_{signature}_accept_optional')
+    fill_unknown = st.checkbox('Συμπλήρωση άγνωστης τοποθεσίας ως Unknown (μόνο στα κενά)',
+        value=True,key=f'{generation}_{signature}_unknown')
+    st.caption('Τα υπάρχοντα στοιχεία του Excel διατηρούνται. Τα Projects προτείνονται από το όνομα του φύλλου και δημιουργούνται μόνο κατά την εισαγωγή, εφόσον δεν υπάρχουν.')
+    st.caption('Κάθε τεμάχιο αποκτά δικό του ID. Οι συνολικές τιμές γραμμής επιμερίζονται στα τεμάχια χωρίς πολλαπλασιασμό του κόστους. Οι διακριτοί S/N ανά γραμμή μοιράζονται μόνο όταν αντιστοιχούν ακριβώς στην ποσότητα.')
+    summary_placeholder = st.empty()
+    configs = {}
+    unready = []
+    summary = []
+    for sheet in sheets:
+        key = f'{generation}_{signature}_{sheet}'
+        with st.expander('Sheet: '+sheet,expanded=False):
+            if imported[sheet]:
+                st.info(f"Already imported ({imported[sheet]['row_count']} items).")
+                repeat = st.checkbox('Import again anyway', key=key+'_repeat')
+                include = repeat
             else:
-                include = st.checkbox("Include this sheet", key=f"inc_{sheet}", value=True)
-
+                repeat = False
+                overlap = sheet=='PEP-PSMART' and 'Αντίγραφο του PEP-PSMART' in sheets
+                aggregate = sheet.casefold()=='συνολικα filamment'.casefold()
+                if overlap or aggregate:
+                    st.warning('This sheet overlaps other inventory or summarizes stock. Excluded by default to avoid duplicate imports.')
+                include = st.checkbox('Include this sheet', value=not(overlap or aggregate), key=key+'_include')
             if not include:
-                sheet_configs[sheet] = {"include": False}
                 continue
-
-            col1, col2 = st.columns(2)
-            proj_label = col1.selectbox("Project", proj_labels, key=f"proj_{sheet}")
-            proj_id = [k for k, v in projs.items() if v == proj_label][0]
-            header_row = col2.number_input(
-                "Header row (0 = first row)", min_value=0, max_value=10,
-                value=0, step=1, key=f"hdr_{sheet}"
-            )
-
+            suggested = suggested_project_name(sheet)
+            existing = [i for i,name in projs.items() if name == suggested]
+            project_options = [None] + list(projs)
+            project = st.selectbox('Project',project_options,
+                index=project_options.index(existing[0]) if len(existing)==1 else 0,
+                format_func=lambda i: 'Νέο Project: '+suggested if i is None else projs[i],
+                key=key+'_project')
+            new_project = None
+            if project is None:
+                new_project = st.text_input('Όνομα νέου Project',value=suggested,key=key+'_new_project').strip()
+            project_name = new_project if project is None else projs[project]
+            header = st.number_input('Header row (0 = first row)',min_value=0,max_value=10,value=suggest_header_row(data,sheet),key=key+'_header')
             try:
-                df, bad_cols = _load_sheet(file_bytes, sheet, int(header_row))
+                df,bad = _load_sheet(data,sheet,int(header))
+                if df is None:
+                    raise ValueError('Item Name column ΜΟΝΤΕΛΟ / Item Name not found. Columns: '+', '.join(bad))
+                if df.empty:
+                    raise ValueError('No data rows found.')
+                # Project is explicitly chosen above; use it for empty project cells.
+                df = apply_defaults(df, {'project_name':project_name})
+                unknown_count = len(df) if 'location_name' not in df else int(df['location_name'].map(_clean).isna().sum())
+                if fill_unknown:
+                    df = apply_defaults(df, {'location_name':'Unknown'})
+                    if unknown_count:
+                        st.caption(f'{unknown_count} γραμμές χωρίς τοποθεσία → Unknown')
+                issues = missing_fields(df)
+                ready = bool(project_name)
+                if issues:
+                    st.warning(f'Το φύλλο «{sheet}» έχει ελλείψεις. Έλεγξε τα πεδία και τον αριθμό εγγραφών πριν συνεχίσεις.')
+                    st.dataframe(pd.DataFrame(issues).drop(columns='field'),hide_index=True,width='stretch',row_height=40)
+                    st.caption('Η στήλη ΜΟΝΤΕΛΟ του παλιού Excel αντιστοιχεί στο Item Name. Το ξεχωριστό Model διαβάζεται από MODEL / Model / ΜΟΝΤΕΛΟ ΣΥΣΚΕΥΗΣ.')
+                    choice = st.radio('Ενέργεια για τις ελλείψεις',
+                        ['Χρήση κοινής επιλογής','Συνέχεια με κενά πεδία','Συμπλήρωση κοινών τιμών','Ακύρωση / διόρθωση Excel'],key=key+'_missing_action')
+                    ready = ready and (choice in ['Συνέχεια με κενά πεδία','Συμπλήρωση κοινών τιμών']
+                        or (choice == 'Χρήση κοινής επιλογής' and accept_optional))
+                    if choice == 'Συμπλήρωση κοινών τιμών':
+                        df = apply_defaults(df, _common_values(issues,key))
+                    if choice == 'Ακύρωση / διόρθωση Excel':
+                        st.info('Δεν θα εισαχθεί αυτό το φύλλο. Διόρθωσε το Excel και ανέβασέ το ξανά, ή αφαίρεσέ το από την επιλογή.')
+                        if st.button('Καθαρισμός αρχείου',key=key+'_cancel'):
+                            _clear_upload()
+                            st.rerun()
+                    st.caption('Τα προαιρετικά στοιχεία που λείπουν μένουν κενά. Qty χωρίς τιμή → 1 ανά γραμμή. Condition χωρίς τιμή → Available (In Use αν έχει Assigned To). Item Name και Location απαιτούν τιμή.')
+                errors = validate_sheet(df)
+                if not project_name:
+                    errors.append('Project name is required.')
+                allowed_projects = set(projs.values()) | ({new_project} if new_project else set())
+                unknown_projects = set(df.get('project_name',pd.Series(dtype=str)).dropna().map(_clean)) - allowed_projects - {None}
+                if unknown_projects:
+                    errors.append('Unknown Project values in Excel: '+', '.join(sorted(unknown_projects)))
+                if errors:
+                    st.error('\n'.join(errors[:10]))
+                    if len(errors)>10:
+                        st.caption(f'{len(errors)} errors in total.')
+                    ready = False
+                st.dataframe(preview_columns(df),hide_index=True,width='stretch',row_height=40,height=360)
+                item_count = sum(_parse_qty(r.get("quantity",1)) for _,r in df.iterrows())
+                st.caption(f'{len(df)} rows → {item_count} items')
+                if issues and ready and choice != 'Χρήση κοινής επιλογής':
+                    preview_signature = hashlib.sha256(df.to_json().encode()).hexdigest()[:16]
+                    ready = st.checkbox('Επιβεβαιώνω τις ελλείψεις και τις τιμές της προεπισκόπησης',key=key+'_confirm_'+preview_signature)
+                summary.append({'Φύλλο':sheet,'Project':project_name or '—','Γραμμές':len(df),'Τεμάχια':item_count,
+                    'Unknown':unknown_count if fill_unknown else 0,'Κατάσταση':'Έτοιμο' if ready else 'Έλεγχος'})
+                if ready:
+                    configs[sheet] = (df,project,repeat,new_project)
+                else:
+                    unready.append(sheet)
             except Exception as e:
-                st.error(f"Could not parse sheet: {e}")
-                sheet_configs[sheet] = {"include": False}
-                continue
-
-            if df is None:
-                st.error(f"Column ΜΟΝΤΕΛΟ not found. Detected: {', '.join(bad_cols)}")
-                sheet_configs[sheet] = {"include": False}
-                continue
-
-            if df.empty:
-                st.warning("No data rows found after filtering.")
-                sheet_configs[sheet] = {"include": False}
-                continue
-
-            total = sum(_parse_qty(r.get("quantity", 1)) for _, r in df.iterrows())
-            st.caption(f"{len(df)} rows → **{total} items** will be created")
-
-            preview_cols = [c for c in [
-                "excel_category", "item_name", "quantity", "manufacturer_sn",
-                "received", "location_name",
-            ] if c in df.columns]
-            st.dataframe(
-                df[preview_cols].rename(columns={
-                    "excel_category": "Category", "item_name": "Product Name"
-                }).head(10),
-                use_container_width=True, hide_index=True,
-            )
-            if len(df) > 10:
-                st.caption(f"Showing 10 of {len(df)} rows.")
-
-            sheet_configs[sheet] = {
-                "include": True, "proj_id": proj_id,
-                "proj_label": proj_label, "df": df,
-            }
-
-    to_import = [s for s, cfg in sheet_configs.items() if cfg.get("include")]
-    if not to_import:
-        return
-
-    st.divider()
-    total_items = sum(
-        sum(_parse_qty(r.get("quantity", 1)) for _, r in sheet_configs[s]["df"].iterrows())
-        for s in to_import
-    )
-    st.markdown(
-        f"Ready to import **{len(to_import)} sheet(s)** → **{total_items} items total**.\n\n"
-        + "\n".join(
-            f"- **{s}** → project *{sheet_configs[s]['proj_label']}*"
-            for s in to_import
-        )
-    )
-
-    if st.button("Import Selected Sheets", type="primary"):
-        conn = get_connection()
-        username = st.session_state.get("auth_username", "unknown")
-        grand_inserted = 0
-        grand_skipped = 0
-
-        try:
-            for sheet in to_import:
-                cfg = sheet_configs[sheet]
-                df = cfg["df"]
-                proj_id = cfg["proj_id"]
-                inserted = 0
-                skipped = 0
-
-                # Check location fallback once per sheet
-                fallback_loc = conn.execute(
-                    "SELECT location_id FROM locations LIMIT 1"
-                ).fetchone()
-                fallback_loc_id = fallback_loc["location_id"] if fallback_loc else None
-
-                for _, r in df.iterrows():
-                    name = str(r.get("item_name", "")).strip()
-                    if not name or name == "nan":
-                        skipped += 1
-                        continue
-
-                    cat_raw = str(r.get("excel_category", "")).strip()
-                    if cat_raw and cat_raw != "nan":
-                        cat_id = get_or_create_category(conn, cat_raw)
-                        category = cat_raw
-                    else:
-                        cat_id = None
-                        category = None
-
-                    loc_raw = str(r.get("location_name", "")).strip()
-                    if loc_raw and loc_raw != "nan":
-                        loc_id = get_or_create_location(conn, loc_raw)
-                    elif fallback_loc_id:
-                        loc_id = fallback_loc_id
-                    else:
-                        skipped += 1
-                        continue
-
-                    sn = str(r.get("manufacturer_sn", "")).strip() or None
-                    received = str(r.get("received", "")).strip() or None
-                    qty = _parse_qty(r.get("quantity", 1))
-
-                    for _ in range(qty):
-                        new_id = get_next_lab_id(conn)
-                        conn.execute(
-                            """INSERT INTO items
-                               (internal_id, item_name, category, category_id, manufacturer_sn,
-                                quantity, condition, received,
-                                unit_price_ex_vat, unit_price_inc_vat,
-                                total_price_ex_vat, total_price_inc_vat,
-                                project_id, location_id)
-                               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                            (new_id, name, category, cat_id, sn, 1, CONDITIONS[0], received,
-                             _to_float(r.get("unit_price_ex_vat")),
-                             _to_float(r.get("unit_price_inc_vat")),
-                             _to_float(r.get("total_price_ex_vat")),
-                             _to_float(r.get("total_price_inc_vat")),
-                             proj_id, loc_id),
-                        )
-                        inserted += 1
-
-                conn.execute(
-                    """INSERT INTO import_log (file_hash, file_name, imported_by, row_count)
-                       VALUES (?,?,?,?)
-                       ON CONFLICT (file_hash) DO UPDATE
-                         SET file_name   = EXCLUDED.file_name,
-                             imported_by = EXCLUDED.imported_by,
-                             imported_at = NOW(),
-                             row_count   = EXCLUDED.row_count""",
-                    (_sheet_hash(file_bytes, sheet), f"{uploaded.name} [{sheet}]", username, inserted),
-                )
-                conn.commit()
-                grand_inserted += inserted
-                grand_skipped += skipped
-
-        except psycopg2.Error as e:
-            conn.rollback()
-            st.error(f"Database error (rolled back): {e}")
+                unready.append(sheet)
+                st.error(str(e))
+                summary.append({'Φύλλο':sheet,'Project':'—','Γραμμές':0,'Τεμάχια':0,'Unknown':0,'Κατάσταση':'Σφάλμα'})
+    if summary:
+        with summary_placeholder.container():
+            st.subheader('Σύνοψη προεπισκόπησης')
+            a,b,c = st.columns(3)
+            a.metric('Επιλεγμένα φύλλα',len(summary))
+            b.metric('Γραμμές Excel',sum(r['Γραμμές'] for r in summary))
+            c.metric('Τεμάχια',sum(r['Τεμάχια'] for r in summary))
+            st.dataframe(pd.DataFrame(summary),hide_index=True,width='stretch')
+            st.caption('Άνοιξε οποιοδήποτε φύλλο για να δεις όλες τις εγγραφές, κατηγορίες, υποκατηγορίες και να αλλάξεις τις επιλογές του.')
+    if unready:
+        st.info('Review selected sheets before import: '+', '.join(unready))
+    if configs and st.button('Import Selected Sheets',type='primary',disabled=bool(unready)):
+        successes,errors = [],[]
+        created = skipped = 0
+        for sheet,(df,project,repeat,new_project) in configs.items():
+            try:
+                count,skip = import_sheet(data,uploaded.name,sheet,df,project,st.session_state.get('auth_username','unknown'),repeat,new_project)
+                successes.append(sheet)
+                created += count
+                skipped += skip
+            except Exception as e:
+                errors.append(f'{sheet}: {e}')
+        remaining = [s for s in configs if s not in successes]
+        message = f'Created {created} items; {skipped} rows skipped. Imported sheets: '+(', '.join(successes) or 'none')
+        if remaining:
+            st.session_state['import_pending'] = {'message':message,'remaining':remaining,'errors':errors}
         else:
-            st.success(
-                f"Import complete: **{grand_inserted} items created** across "
-                f"{len(to_import)} sheet(s), {grand_skipped} rows skipped."
-            )
-        finally:
-            conn.close()
+            _clear_upload()
+            st.session_state['import_complete'] = message
+        st.rerun()
+
+
+def _history_page():
+    history = fetch_df('''SELECT b.batch_id AS "ID", b.file_name AS "File", b.sheet_name AS "Sheet",
+        b.imported_at AS "Date", b.imported_by AS "User", b.row_count AS "Created",
+        COUNT(i.internal_id) FILTER (WHERE i.deleted_at IS NULL) AS "Active",
+        COUNT(i.internal_id) FILTER (WHERE i.deleted_at IS NOT NULL) AS "In Trash"
+        FROM import_batches b LEFT JOIN import_batch_items bi ON bi.batch_id=b.batch_id
+        LEFT JOIN items i ON i.internal_id=bi.internal_id
+        GROUP BY b.batch_id ORDER BY b.imported_at DESC,b.batch_id DESC''')
+    legacy = fetch_df('''SELECT l.file_name AS "File",l.imported_at AS "Date",l.row_count AS "Created"
+        FROM import_log l WHERE NOT EXISTS(SELECT 1 FROM import_batches b WHERE b.import_id=l.import_id)
+        ORDER BY l.imported_at DESC''')
+    if not legacy.empty:
+        st.info('Παλιότερες εισαγωγές: δεν υπάρχει σύνδεση με συγκεκριμένα αντικείμενα, οπότε η αναίρεση από το ιστορικό δεν είναι διαθέσιμη. Χρησιμοποίησε το All Items.')
+        st.dataframe(legacy,hide_index=True,width='stretch',row_height=40)
+    if history.empty:
+        st.info('No tracked imports yet.')
+        return
+    st.dataframe(history,hide_index=True,width='stretch',row_height=40)
+    bid = st.selectbox('Εισαγωγή για αναίρεση',history['ID'].tolist(),
+        format_func=lambda i: f"#{i} — {history.set_index('ID').loc[i,'File']} / {history.set_index('ID').loc[i,'Sheet']}",key='undo_batch')
+    rows = batch_items(int(bid))
+    active = [r for r in rows if r['deleted_at'] is None]
+    if not active:
+        st.info('All items from this import are already in trash or no longer exist.')
+        return
+    token = batch_token(rows)
+    ordinary = [r['internal_id'] for r in active if not r['changed'] and not r['charged']]
+    protected = [r for r in active if r['changed'] or r['charged']]
+    selected = st.multiselect('Αντικείμενα χωρίς μεταγενέστερες αλλαγές',ordinary,default=ordinary,key='undo_plain_'+token)
+    if protected:
+        st.warning(f'{len(protected)} αντικείμενα έχουν τροποποιηθεί ή χρεωθεί σε άτομο. Επίλεξε ρητά ποια θέλεις να συμπεριλάβεις.')
+        st.dataframe(pd.DataFrame([{'ID':r['internal_id'],'Item Name':r['item_name'],
+            'Modified':r['changed'],'Assigned':r['charged'],'Condition':r['condition']} for r in protected]),
+            hide_index=True,width='stretch',row_height=40)
+        selected += st.multiselect('Συμπερίληψη τροποποιημένων / χρεωμένων αντικειμένων',
+            [r['internal_id'] for r in protected],default=[],key='undo_changed_'+token)
+    st.caption('Η αναίρεση μεταφέρει αντικείμενα στον κάδο. Η επαναφορά γίνεται από All Items → Κάδος. Κατηγορίες και τοποθεσίες διατηρούνται.')
+    confirm = st.checkbox(f'Επιβεβαιώνω τη μεταφορά {len(selected)} αντικειμένων στον κάδο',key='undo_confirm_'+token+'_'+'_'.join(selected))
+    if danger_button('Αναίρεση εισαγωγής',key='undo_import',disabled=not selected or not confirm):
+        try:
+            n = undo_batch(int(bid), selected, token)
+        except Exception as e:
+            st.error(str(e))
+        else:
+            st.session_state['import_history_notice'] = f'Moved {n} item(s) to trash.'
+            st.rerun()
+
+
+def page_import_excel():
+    st.title('Import from Excel')
+    if st.session_state.get('import_history_notice'):
+        st.success(st.session_state.pop('import_history_notice'))
+    upload,history = st.tabs(['Import Excel','Ιστορικό εισαγωγών'])
+    with upload:
+        _upload_page()
+    with history:
+        _history_page()

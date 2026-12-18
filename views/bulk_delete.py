@@ -3,7 +3,9 @@ import psycopg2
 
 from config import CONDITIONS
 from db import get_connection
-from queries import fetch_df, fetch_lookup, ITEMS_FULL_QUERY
+from queries import fetch_df
+from style import danger_button
+from inventory import load_items, select_items, move_to_trash, require_admin
 
 
 def _bulk_delete_panel(
@@ -20,30 +22,22 @@ def _bulk_delete_panel(
         return
 
     df = df.copy().reset_index(drop=True)
-    st.dataframe(df, use_container_width=True, hide_index=True)
-
-    option_map: dict[str, str] = {
-        str(row[id_col]): f"{row[id_col]} — {row[label_col]}"
-        for _, row in df.iterrows()
-    }
-    all_labels = list(option_map.values())
-    ms_key     = f"{editor_key}_ms"
-
-    b1, b2, _ = st.columns([1, 1, 6])
-    if b1.button("Select All", key=f"{editor_key}_sel_all"):
-        st.session_state[ms_key] = all_labels
-    if b2.button("Clear All", key=f"{editor_key}_clr_all"):
-        st.session_state[ms_key] = []
-
-    selected_labels = st.multiselect(
-        f"Choose {label_singular.lower()}(s) to delete",
-        options=all_labels,
-        default=st.session_state.get(ms_key, []),
-        key=ms_key,
-    )
-
-    label_to_id  = {v: k for k, v in option_map.items()}
-    selected_ids = [label_to_id[lbl] for lbl in selected_labels]
+    count_col = 'Items Linked' if 'Items Linked' in df else 'Items Assigned'
+    blocked = df[df[count_col] > 0]
+    if not blocked.empty:
+        st.caption('Συνδεδεμένα αντικείμενα (περιλαμβάνεται ο κάδος) — δεν επιτρέπεται διαγραφή:')
+        st.dataframe(blocked, hide_index=True, width='stretch', row_height=40)
+    df = df[df[count_col] == 0]
+    st.button('Καθαρισμός φίλτρων', key=editor_key+'_reset', on_click=lambda: st.session_state.pop(editor_key+'_search', None))
+    from inventory import search_frame
+    search = st.text_input("Search", key=editor_key+"_search")
+    df = search_frame(df, search, fields=list(df.columns))
+    if search:
+        st.caption("Ενεργά φίλτρα: Search: "+search)
+    from inventory import select_items
+    selected_ids = select_items(df.rename(columns={id_col:"ID", label_col:"Item Name"}), editor_key)
+    label_by_id = dict(zip(df[id_col],df[label_col]))
+    selected_labels = [f"{rid} — {label_by_id[rid]}" for rid in selected_ids]
     n            = len(selected_ids)
     st.caption(f"{n} of {len(df)} {label_singular.lower()}(s) selected")
 
@@ -55,13 +49,11 @@ def _bulk_delete_panel(
         + ", ".join(f"`{lbl.split(' — ', 1)[-1]}`" for lbl in selected_labels)
     )
     confirm = st.checkbox(
-        f"Yes, delete these {n} {label_singular.lower()}(s)", key=f"{editor_key}_chk"
+        f"Yes, delete these {n} {label_singular.lower()}(s)", key=f"{editor_key}_chk_"+"_".join(map(str, selected_ids))
     )
 
-    if st.button(
-        f"Delete {n} Selected {label_singular}(s)",
-        type="primary", disabled=not confirm, key=f"{editor_key}_btn",
-    ):
+    if danger_button(f"Delete {n} Selected {label_singular}(s)",
+                     disabled=not confirm, key=f"{editor_key}_btn"):
         real_id_col = db_id_col if db_id_col else id_col
         conn        = get_connection()
         deleted, failed = [], []
@@ -80,7 +72,7 @@ def _bulk_delete_panel(
 
         if deleted:
             st.success(f"Deleted {len(deleted)}: {', '.join(deleted)}")
-            st.session_state.pop(ms_key, None)
+
         if failed:
             st.error(
                 f"Could not delete {len(failed)} (still referenced by items): "
@@ -91,37 +83,16 @@ def _bulk_delete_panel(
 
 
 def page_bulk_delete() -> None:
+    require_admin()
     st.title("Bulk Delete")
     st.markdown(
         "Tick the **Select** checkbox on the rows you want to remove, "
         "then confirm and click the delete button."
     )
 
-    tab_items, tab_cats, tab_locs, tab_users, tab_projs = st.tabs(
-        ["Items", "Categories", "Locations", "Users", "Projects"]
+    tab_cats, tab_locs, tab_users, tab_projs = st.tabs(
+        ["Categories", "Locations", "Users", "Projects"]
     )
-
-    with tab_items:
-        db_cats     = list(fetch_lookup("categories", "category_id", "category_name").values())
-        c1, c2, c3  = st.columns([3, 2, 2])
-        search      = c1.text_input("Search name / model / ID", "", key="bd_search")
-        cond_filter = c2.selectbox("Condition", ["All"] + CONDITIONS, key="bd_cond")
-        cat_filter  = c3.selectbox("Category",  ["All"] + db_cats, key="bd_cat")
-        query  = ITEMS_FULL_QUERY + " WHERE 1=1"
-        params: list = []
-        if search:
-            query  += " AND (i.item_name ILIKE ? OR i.internal_id ILIKE ? OR i.model ILIKE ?)"
-            params += [f"%{search}%", f"%{search}%", f"%{search}%"]
-        if cond_filter != "All":
-            query += " AND i.condition = ?"
-            params.append(cond_filter)
-        if cat_filter != "All":
-            query += " AND i.category = ?"
-            params.append(cat_filter)
-        query += " ORDER BY CAST(SUBSTR(i.internal_id, 5) AS INTEGER)"
-        df_items = fetch_df(query, tuple(params))
-        _bulk_delete_panel(df_items, "ID", "Item Name", "items",
-                           "bd_items", "Item", db_id_col="internal_id")
 
     with tab_cats:
         df_cats = fetch_df(
@@ -135,6 +106,24 @@ def page_bulk_delete() -> None:
         if not blocked.empty:
             st.warning("Categories with items linked cannot be deleted: "
                        + ", ".join(f"**{r}**" for r in blocked["Category Name"].tolist()))
+        with st.expander('Προβολή αντικειμένων κατηγορίας', expanded=True):
+            if not df_cats.empty:
+                cid = st.selectbox('Category', df_cats['category_id'].tolist(),
+                    format_func=lambda i: df_cats.set_index('category_id').loc[i, 'Category Name'], key='bd_category_items')
+                name = df_cats.set_index('category_id').loc[cid, 'Category Name']
+                st.caption('Επιλέγεις αντικείμενα για μεταφορά στον κάδο. Η κατηγορία διατηρείται όσο έχει συνδέσεις, ακόμη και στον κάδο.')
+                items = load_items()
+                items = items[items['Category'] == name]
+                st.button('Καθαρισμός φίλτρων', key='bd_category_reset',
+                    on_click=lambda: st.session_state.pop('bd_category_search', None))
+                query = st.text_input('Search all item fields', key='bd_category_search')
+                from inventory import search_frame
+                ids = select_items(search_frame(items, query), 'bd_category_item_selection')
+                if ids:
+                    confirm = st.checkbox(f'Επιβεβαιώνω τη μεταφορά {len(ids)} αντικειμένων στον κάδο', key='bd_category_confirm_'+'_'.join(ids))
+                    if danger_button('Διαγραφή επιλεγμένων', key='bd_category_trash', disabled=not confirm):
+                        move_to_trash(ids)
+                        st.rerun()
         _bulk_delete_panel(df_cats, "category_id", "Category Name", "categories", "bd_cats", "Category")
 
     with tab_locs:
@@ -179,3 +168,4 @@ def page_bulk_delete() -> None:
             st.warning("Projects with items cannot be deleted: "
                        + ", ".join(f"**{r}**" for r in blocked["Project Name"].tolist()))
         _bulk_delete_panel(df_projs, "project_id", "Project Name", "projects", "bd_projs", "Project")
+

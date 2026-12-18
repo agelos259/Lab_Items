@@ -4,18 +4,19 @@ import streamlit as st
 import psycopg2.errors
 
 from auth import hash_password
+from style import danger_button
 from db import get_connection
 from queries import fetch_df
 
 
 def page_manage_accounts() -> None:
-    st.title("Manage Login Accounts")
+    st.subheader("Manage Login Accounts")
 
     accounts = fetch_df(
         'SELECT account_id AS "ID", username AS "Username", role AS "Role" '
         "FROM login_accounts ORDER BY username"
     )
-    st.dataframe(accounts, use_container_width=True, hide_index=True)
+    st.dataframe(accounts, width='stretch', hide_index=True)
     st.divider()
 
     # ── Add account ───────────────────────────────────────────────────────
@@ -25,7 +26,7 @@ def page_manage_accounts() -> None:
         new_pass  = st.text_input("Password *", type="password")
         new_pass2 = st.text_input("Confirm Password *", type="password")
         new_role  = st.selectbox("Role", ["viewer", "admin"])
-        if st.form_submit_button("Create Account"):
+        if st.form_submit_button("Create Account", type="primary"):
             if not new_user.strip() or not new_pass:
                 st.error("Username and password are required.")
             elif new_pass != new_pass2:
@@ -56,7 +57,7 @@ def page_manage_accounts() -> None:
         target_user = st.text_input("Username to update *")
         chg_pass    = st.text_input("New Password *", type="password")
         chg_pass2   = st.text_input("Confirm New Password *", type="password")
-        if st.form_submit_button("Update Password"):
+        if st.form_submit_button("Update Password", type="primary"):
             if not target_user.strip() or not chg_pass:
                 st.error("Username and password are required.")
             elif chg_pass != chg_pass2:
@@ -82,7 +83,7 @@ def page_manage_accounts() -> None:
     if not accounts.empty:
         del_user    = st.selectbox("Select account to delete", accounts["Username"].tolist(), key="del_acct")
         confirm_del = st.checkbox(f"I confirm I want to delete **{del_user}**", key="del_acct_chk")
-        if st.button("Delete Account", type="primary", disabled=not confirm_del):
+        if danger_button("Delete Account", key="delete_account", disabled=not confirm_del):
             if del_user == st.session_state.get("auth_username", ""):
                 st.error("You cannot delete your own account.")
             else:
@@ -92,3 +93,4 @@ def page_manage_accounts() -> None:
                 conn.close()
                 st.success(f"Account '{del_user}' deleted.")
                 st.rerun()
+

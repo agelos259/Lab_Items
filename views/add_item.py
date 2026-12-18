@@ -3,7 +3,7 @@ import psycopg2
 
 from config import CONDITIONS
 from db import get_connection
-from queries import fetch_lookup, get_next_lab_id
+from queries import fetch_lookup, get_next_lab_id, fetch_df, fetch_subcategories
 
 
 def page_add_item() -> None:
@@ -18,6 +18,11 @@ def page_add_item() -> None:
     projs = fetch_lookup("projects",  "project_id",  "project_name")
     cats  = fetch_lookup("categories","category_id", "category_name")
 
+    group = st.session_state.get("inventory_group", "All")
+    if group != "All":
+        allowed = fetch_df("SELECT category_id FROM categories WHERE equipment_group=?", (group,))
+        allowed_ids = set(allowed["category_id"].tolist())
+        cats = {k:v for k,v in cats.items() if k in allowed_ids}
     missing = []
     if not cats:
         missing.append("Categories")
@@ -30,6 +35,11 @@ def page_add_item() -> None:
         return
 
     st.info(f"Next available ID: **{next_id}**")
+    # Category lives outside the form so the dependent list updates immediately;
+    # neither choice is committed until the Add Item submit button is pressed.
+    cat_id=st.selectbox("Category *",list(cats),format_func=cats.get,key="add_category_choice")
+    cat_label=cats[cat_id]
+    subs=fetch_subcategories(cat_id)
 
     with st.form("add_item_form", clear_on_submit=True):
         c1, c2    = st.columns(2)
@@ -37,9 +47,7 @@ def page_add_item() -> None:
         model     = c2.text_input("Model")
 
         c3, c4, c5 = st.columns(3)
-        cat_names  = list(cats.values())
-        cat_label  = c3.selectbox("Category *", cat_names)
-        cat_id     = [k for k, v in cats.items() if v == cat_label][0]
+        sub_id=c3.selectbox("Subcategory", [None]+list(subs),format_func=lambda i:subs.get(i,"— None —"),key=f"add_subcategory_{cat_id}")
         condition  = c4.selectbox("Condition *", CONDITIONS)
         received   = c5.selectbox("Received", ["—", "ΝΑΙ", "ΟΧΙ"])
 
@@ -76,13 +84,13 @@ def page_add_item() -> None:
         try:
             conn.execute(
                 """INSERT INTO items
-                   (internal_id, item_name, category, category_id, model, manufacturer_sn,
+                   (internal_id, item_name, category, category_id, subcategory_id, model, manufacturer_sn,
                     quantity, condition, received,
                     unit_price_ex_vat, unit_price_inc_vat,
                     total_price_ex_vat, total_price_inc_vat,
                     expected_return_date, project_id, user_id, location_id)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (new_id, item_name.strip(), cat_label, cat_id,
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (new_id, item_name.strip(), cat_label, cat_id,sub_id,
                  model.strip() or None, sn.strip() or None, qty,
                  condition, None if received == "—" else received,
                  unit_ex or None, unit_inc or None, tot_ex or None, tot_inc or None,
@@ -96,3 +104,4 @@ def page_add_item() -> None:
             st.error(f"Database error: {e}")
         finally:
             conn.close()
+
